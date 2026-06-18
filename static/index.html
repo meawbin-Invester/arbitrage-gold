@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Arbitrage Gold</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+    <script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+    <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>
+  </head>
+  <body>
+    <main class="shell">
+      <nav class="workspace-tabs" aria-label="Trading workspace">
+        <button class="active" type="button" data-app-tab="arbitrage" aria-pressed="true">Arbitrage Gold</button>
+        <button type="button" data-app-tab="gold-silver" aria-pressed="false">Gold - Silver</button>
+        <button type="button" data-app-tab="us-uk-oil" aria-pressed="false">US Oil - UK Oil</button>
+        <button type="button" data-app-tab="c-spread-wti" aria-pressed="false">C-Spread WTI</button>
+      </nav>
+
+      <section class="app-page active" data-app-page="arbitrage">
+        <header class="topbar">
+          <div>
+            <h1>Arbitrage Gold</h1>
+            <p id="subtitle">MT5 MTS CMX 100 oz futures vs MTS APX.AUP100, fair spread, and Excel price history</p>
+          </div>
+          <div class="actions">
+            <span id="statusPill" class="status-pill">Loading</span>
+            <button id="refreshButton" class="icon-button" title="Fetch latest MT5 ticks and save">
+              <i data-lucide="refresh-cw"></i>
+              <span>Refresh MT5</span>
+            </button>
+            <button id="autoButton" class="icon-button ghost" title="Auto fetch latest MT5 ticks">
+              <i data-lucide="timer"></i>
+              <span>Auto MT5 Off</span>
+            </button>
+            <button id="backfillButton" class="icon-button ghost" title="Sync MT5 hourly history">
+              <i data-lucide="history"></i>
+              <span>Sync H1</span>
+            </button>
+            <a class="icon-button ghost" href="/api/workbook" title="Download Excel workbook">
+              <i data-lucide="file-spreadsheet"></i>
+              <span>Excel</span>
+            </a>
+          </div>
+        </header>
+
+      <section class="market-strip" id="marketStrip"></section>
+
+        <section class="dashboard-grid">
+          <section class="section-divider" aria-label="Spot Futures Arbitrage section">
+            <h2>Spot Futures Arbitrage</h2>
+          </section>
+
+          <section class="panel chart-wide">
+            <div class="panel-head">
+              <h2>Basis/Spread Return Forecast</h2>
+              <span id="basisReturnSummary">Gross convergence return if spread moves to 0</span>
+            </div>
+            <div id="basisReturnGrid" class="return-grid"></div>
+          </section>
+
+          <section class="panel chart-wide">
+            <div class="panel-head">
+              <h2>Basis/Spread Net Return Forecast</h2>
+              <div class="panel-head-actions">
+                <span id="basisNetReturnSummary">After spot swap and round-trip commissions</span>
+                <div class="basis-tabs" aria-label="Net return percent base">
+                  <button type="button" data-net-basis="value" aria-pressed="false">Value</button>
+                  <button type="button" data-net-basis="margin" aria-pressed="false">Margin</button>
+                </div>
+                <button
+                  id="netCostToggleButton"
+                  class="icon-button ghost compact-action"
+                  type="button"
+                  aria-expanded="false"
+                  aria-controls="netCostControls"
+                  title="Show or hide net return cost settings"
+                >
+                  <i data-lucide="settings-2"></i>
+                  <span>Cost</span>
+                </button>
+              </div>
+            </div>
+            <div id="netCostControls" class="cost-controls" aria-label="Net return cost settings" hidden>
+              <label>
+                <span>Swap %/yr</span>
+                <input id="netSwapRateInput" type="number" step="0.01" inputmode="decimal" />
+              </label>
+              <label>
+                <span>Spot comm / side</span>
+                <input id="netSpotCommissionInput" type="number" step="0.01" inputmode="decimal" />
+              </label>
+              <label>
+                <span>Futures comm / side</span>
+                <input id="netFuturesCommissionInput" type="number" step="0.01" inputmode="decimal" />
+              </label>
+              <label>
+                <span>Contract oz</span>
+                <input id="netContractSizeInput" type="number" step="0.1" inputmode="decimal" />
+              </label>
+              <label>
+                <span>Spot margin</span>
+                <input id="netSpotMarginInput" type="number" step="1" inputmode="decimal" />
+              </label>
+              <label>
+                <span>Futures margin</span>
+                <input id="netFuturesMarginInput" type="number" step="1" inputmode="decimal" />
+              </label>
+              <div class="cost-save">
+                <button id="netCostSaveButton" class="icon-button" type="button" title="Save net return cost settings">
+                  <i data-lucide="save"></i>
+                  <span>Save</span>
+                </button>
+                <span id="netCostSaveStatus">Saved</span>
+              </div>
+            </div>
+            <div id="basisNetReturnGrid" class="return-grid"></div>
+          </section>
+
+          <section class="panel chart-wide">
+            <div class="panel-head">
+              <h2>Carry Fair Inputs</h2>
+              <div class="panel-head-actions">
+                <span id="carryInputSummary">Risk-free source and cost-of-carry assumptions</span>
+                <button
+                  id="carryInputToggleButton"
+                  class="icon-button ghost compact-action"
+                  type="button"
+                  aria-expanded="false"
+                  aria-controls="carryInputGrid"
+                  title="Show or hide carry fair inputs"
+                >
+                  <i data-lucide="eye"></i>
+                  <span>Show</span>
+                </button>
+              </div>
+            </div>
+            <div id="carryInputGrid" class="carry-input-grid" hidden></div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Basis/Spread vs Fair Spread Curve</h2>
+              <span id="latestStamp">MT5 H1 history, dynamic fair and carry</span>
+            </div>
+            <div class="chart-box compact-chart">
+              <div id="dteChart" class="plot-container"></div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Futures vs APX.AUP100 Edge</h2>
+              <span id="contractEdgeSummary">Actual futures basis - fair basis</span>
+            </div>
+            <div class="chart-box">
+              <canvas id="contractEdgeChart"></canvas>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Futures vs APX.AUP100 Edge - Separate 90D Fit</h2>
+              <span id="contractDynamic90EdgeSummary">Actual basis - each contract's Separate 90D Fit</span>
+            </div>
+            <div class="chart-box">
+              <canvas id="contractDynamic90EdgeChart"></canvas>
+            </div>
+          </section>
+
+          <section class="panel" data-contract-panel="GCEG27">
+            <div class="panel-head">
+              <h2>GCEG27 Separate 90D Fit</h2>
+              <span id="contract30GCEG27Summary">Contract-only 90-day fit</span>
+            </div>
+            <div class="chart-box compact-chart">
+              <div id="contract30GCEG27Chart" class="plot-container"></div>
+            </div>
+          </section>
+
+          <section class="panel" data-contract-panel="GCEZ26">
+            <div class="panel-head">
+              <h2>GCEZ26 Separate 90D Fit</h2>
+              <span id="contract30GCEZ26Summary">Contract-only 90-day fit</span>
+            </div>
+            <div class="chart-box compact-chart">
+              <div id="contract30GCEZ26Chart" class="plot-container"></div>
+            </div>
+          </section>
+
+          <section class="panel" data-contract-panel="GCEQ26">
+            <div class="panel-head">
+              <h2>GCEQ26 Separate 90D Fit</h2>
+              <span id="contract30GCEQ26Summary">Contract-only 90-day fit</span>
+            </div>
+            <div class="chart-box compact-chart">
+              <div id="contract30GCEQ26Chart" class="plot-container"></div>
+            </div>
+          </section>
+
+          <section class="panel chart-wide">
+            <div class="panel-head">
+              <h2>Technical Moving Average</h2>
+              <div class="panel-head-actions chart-control-row">
+                <span id="spotFuturesTechSummary">Spread with EMA13 and EMA33</span>
+                <div
+                  id="spotFuturesTechSymbolTabs"
+                  class="symbol-tabs"
+                  aria-label="Spot futures technical symbol"
+                ></div>
+                <div class="timeframe-tabs" aria-label="Spot futures technical timeframe">
+                  <button type="button" data-spot-tech-tf="H1" aria-pressed="true">1H</button>
+                  <button type="button" data-spot-tech-tf="H4" aria-pressed="false">4H</button>
+                  <button type="button" data-spot-tech-tf="D1" aria-pressed="false">1D</button>
+                </div>
+              </div>
+            </div>
+            <div class="chart-box compact-chart">
+              <div id="spotFuturesTechChart" class="plot-container"></div>
+            </div>
+          </section>
+
+          <section class="section-divider" aria-label="Calendar Spread section">
+            <h2>Calendar Spread</h2>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Calendar Spread Edge</h2>
+              <span id="calendarEdgeSummary">Far month - near month</span>
+            </div>
+            <div class="chart-box">
+              <canvas id="calendarEdgeChart"></canvas>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Calendar Spread - Theory Fair</h2>
+              <span id="calendarOldSummary">Far month - near month, linear fair center</span>
+            </div>
+            <div class="chart-box compact-chart">
+              <div id="calendarOldChart" class="plot-container"></div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Calendar Spread SD Bands</h2>
+              <span id="calendarSdSummary">Dynamic fair with +/-2SD and +/-3SD bands</span>
+            </div>
+            <div class="chart-box compact-chart">
+              <div id="calendarSdChart" class="plot-container"></div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Calendar Spread Z-Score</h2>
+              <span id="calendarZScoreSummary">Calendar spread deviation / rolling SD</span>
+            </div>
+            <div class="chart-box compact-chart">
+              <div id="calendarZScoreChart" class="plot-container"></div>
+            </div>
+          </section>
+
+        </section>
+
+        <section class="panel table-panel">
+          <div class="panel-head">
+            <h2>Excel Rows</h2>
+            <span id="rowCount">0 rows</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr id="historyHead"></tr>
+              </thead>
+              <tbody id="historyBody"></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+      <section class="app-page blank-workspace" data-app-page="gold-silver" aria-label="Gold - Silver" hidden></section>
+      <section class="app-page blank-workspace" data-app-page="us-uk-oil" aria-label="US Oil - UK Oil" hidden></section>
+      <section class="app-page blank-workspace" data-app-page="c-spread-wti" aria-label="C-Spread WTI" hidden></section>
+    </main>
+
+    <script src="/static/app.js"></script>
+  </body>
+</html>

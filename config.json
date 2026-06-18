@@ -1,0 +1,115 @@
+{
+  "app_name": "Arbitrage Gold",
+  "host": "127.0.0.1",
+  "port": 8765,
+  "data_file": "data/arbitrage_gold_mt5_100oz_prices.xlsx",
+  "auto_refresh_seconds": 300,
+  "auto_start_refresh": false,
+  "data_source": {
+    "provider": "mt5",
+    "history_provider": "mt5",
+    "history_limit": 5000,
+    "startup_sync_history": true
+  },
+  "mt5": {
+    "history_bars": 10000,
+    "history_timeframe": "H1",
+    "history_cache_dir": "data/mt5_h1_cache",
+    "use_live_history": true,
+    "update_history_cache": true,
+    "mts": {
+      "path": "C:\\Program Files\\MTS Capital MetaTrader 5\\terminal64.exe",
+      "path_env": "MT5_PATH",
+      "login_env": "MT5_LOGIN",
+      "password_env": "MT5_PASSWORD",
+      "server_env": "MT5_SERVER"
+    }
+  },
+  "freshness": {
+    "stale_after_minutes": 30,
+    "warning_after_minutes": 15
+  },
+  "spot": {
+    "code": "APX.AUP100",
+    "label": "APX.AUP100",
+    "primary_source": "mt5_mts",
+    "fallback_source": "mt5_cache",
+    "mt5_symbol": "APX.AUP100",
+    "mt5_terminal": "mts"
+  },
+  "fair_value": {
+    "method": "linear_spread_by_dte",
+    "label": "Fair Spread Curve Old",
+    "slope_per_day": 0.5612,
+    "intercept": -2.5963,
+    "clamp_non_negative": true,
+    "unit": "USD/oz"
+  },
+  "fair_value_market_fit": {
+    "method": "mt5_h1_regression",
+    "label": "Fair Spread Curve MT5 Fit",
+    "lookback_days": 90,
+    "point_count": 42228,
+    "slope_per_day": 0.5606990963468557,
+    "intercept": -4.200054673009843,
+    "clamp_non_negative": true,
+    "unit": "USD/oz",
+    "fitted_at": "2026-06-13T07:14:00+00:00",
+    "r2": 0.9900224037123868
+  },
+  "fair_value_cost_of_carry": {
+    "method": "cost_of_carry",
+    "label": "Fair Spread Curve Carry",
+    "risk_free_rate": 0.045,
+    "storage_rate": 0.001,
+    "insurance_rate": 0.0005,
+    "lease_rate": 0,
+    "convenience_yield": 0,
+    "day_count": 365,
+    "compounding": "continuous",
+    "clamp_non_negative": true,
+    "unit": "USD/oz"
+  },
+  "trading_costs": {
+    "spot_swap_rate": 0.03,
+    "spot_commission_per_oz_per_side": 5.35,
+    "futures_commission_per_oz_per_side": 5.35,
+    "spot_legs": 2,
+    "futures_legs": 2,
+    "contract_size_oz": 100.0,
+    "spot_margin": 10000.0,
+    "futures_margin": 10000.0,
+    "day_count": 365,
+    "unit": "USD/oz",
+    "percent_basis": "margin"
+  },
+  "contracts": [
+    {
+      "code": "GCEQ26",
+      "label": "CMX.GCEQ6 GOLD 100 oz (Aug26)",
+      "yahoo_symbol": "GCEQ26.CMX",
+      "mt5_symbol": "CMX.GCEQ6",
+      "expiration": "2026-07-31",
+      "expiration_time": 1785542340,
+      "color": "#38bdf8"
+    },
+    {
+      "code": "GCEZ26",
+      "label": "CMX.GCEZ6 GOLD 100 oz (Dec26)",
+      "yahoo_symbol": "GCEZ26.CMX",
+      "mt5_symbol": "CMX.GCEZ6",
+      "expiration": "2026-11-30",
+      "expiration_time": 1796083140,
+      "color": "#f97316"
+    },
+    {
+      "code": "GCEG27",
+      "label": "CMX.GCEG7 GOLD 100 oz (Feb27)",
+      "yahoo_symbol": "GCEG27.CMX",
+      "mt5_symbol": "CMX.GCEG7",
+      "expiration": "2027-01-29",
+      "expiration_time": 1801267140,
+      "color": "#22c55e"
+    }
+  ]
+}
