@@ -17,6 +17,9 @@ const state = {
   },
   netCostControlsOpen: false,
   carryInputsOpen: false,
+  calendarTheoryOpen: true,
+  calendarDynamicOpen: true,
+  contractEdgeMode: "carry",
   spotFuturesTechContractCode: null,
   spotFuturesTechTimeframe: "H1",
   latest: null,
@@ -39,6 +42,9 @@ const CONTRACT_SELECTION_STORAGE_KEY = "arbitrageGold.selectedContracts";
 const TRADING_COST_INPUT_STORAGE_KEY = "arbitrageGold.netReturnCostInputs.100oz";
 const NET_COST_CONTROLS_STORAGE_KEY = "arbitrageGold.netReturnCostControlsOpen";
 const CARRY_INPUTS_STORAGE_KEY = "arbitrageGold.carryInputsOpen";
+const CALENDAR_THEORY_STORAGE_KEY = "arbitrageGold.calendarTheoryOpen";
+const CALENDAR_DYNAMIC_STORAGE_KEY = "arbitrageGold.calendarDynamicOpen";
+const CONTRACT_EDGE_MODE_STORAGE_KEY = "arbitrageGold.contractEdgeMode";
 const SPOT_FUTURES_TECH_STORAGE_KEY = "arbitrageGold.spotFuturesTechnical";
 const SPOT_FUTURES_SD_WINDOW_ROWS = 864;
 const SPOT_FUTURES_SD_MIN_ROWS = 120;
@@ -265,6 +271,97 @@ function syncCarryInputsVisibility() {
   if (icon) icon.setAttribute("data-lucide", state.carryInputsOpen ? "eye-off" : "eye");
 }
 
+function loadCalendarSectionState() {
+  try {
+    const theory = localStorage.getItem(CALENDAR_THEORY_STORAGE_KEY);
+    const dynamic = localStorage.getItem(CALENDAR_DYNAMIC_STORAGE_KEY);
+    state.calendarTheoryOpen = theory === null ? true : theory === "1";
+    state.calendarDynamicOpen = dynamic === null ? true : dynamic === "1";
+  } catch (error) {
+    state.calendarTheoryOpen = true;
+    state.calendarDynamicOpen = true;
+  }
+}
+
+function saveCalendarSectionState(section) {
+  const key = section === "dynamic" ? CALENDAR_DYNAMIC_STORAGE_KEY : CALENDAR_THEORY_STORAGE_KEY;
+  const open = section === "dynamic" ? state.calendarDynamicOpen : state.calendarTheoryOpen;
+  try {
+    localStorage.setItem(key, open ? "1" : "0");
+  } catch (error) {
+    console.warn("Unable to save calendar section state:", error.message);
+  }
+}
+
+function resizeVisibleCharts() {
+  requestAnimationFrame(() => {
+    Object.values(state.charts).forEach((chart) => {
+      if (chart?.type === "plotly" && chart.element && window.Plotly) {
+        window.Plotly.Plots.resize(chart.element);
+      } else if (chart?.resize) {
+        chart.resize();
+      }
+    });
+  });
+}
+
+function syncCalendarSectionVisibility(section) {
+  const openKey = section === "dynamic" ? "calendarDynamicOpen" : "calendarTheoryOpen";
+  const buttonSelector = section === "dynamic" ? "#calendarDynamicToggleButton" : "#calendarTheoryToggleButton";
+  const panels = document.querySelectorAll(`[data-calendar-section="${section}"]`);
+  const button = document.querySelector(buttonSelector);
+  const isOpen = Boolean(state[openKey]);
+  panels.forEach((panel) => {
+    panel.hidden = !isOpen;
+  });
+  if (button) {
+    button.setAttribute("aria-expanded", isOpen ? "true" : "false");
+    button.classList.toggle("active", isOpen);
+    const label = button.querySelector("span");
+    if (label) label.textContent = isOpen ? "Hide" : "Show";
+    const icon = button.querySelector("i");
+    if (icon) icon.setAttribute("data-lucide", isOpen ? "eye-off" : "eye");
+  }
+  if (isOpen) resizeVisibleCharts();
+}
+
+function syncCalendarSectionsVisibility() {
+  syncCalendarSectionVisibility("theory");
+  syncCalendarSectionVisibility("dynamic");
+}
+
+function loadContractEdgeModeState() {
+  try {
+    const value = localStorage.getItem(CONTRACT_EDGE_MODE_STORAGE_KEY);
+    if (value === "dynamic" || value === "carry") {
+      state.contractEdgeMode = value;
+    }
+  } catch (error) {
+    state.contractEdgeMode = "carry";
+  }
+}
+
+function saveContractEdgeModeState() {
+  try {
+    localStorage.setItem(CONTRACT_EDGE_MODE_STORAGE_KEY, state.contractEdgeMode);
+  } catch (error) {
+    console.warn("Unable to save contract edge mode:", error.message);
+  }
+}
+
+function currentContractEdgeMode() {
+  return state.contractEdgeMode === "dynamic" ? "dynamic" : "carry";
+}
+
+function syncContractEdgeModeTabs() {
+  const activeMode = currentContractEdgeMode();
+  document.querySelectorAll("[data-contract-edge-mode]").forEach((button) => {
+    const isActive = button.dataset.contractEdgeMode === activeMode;
+    button.classList.toggle("active", isActive);
+    button.setAttribute("aria-pressed", isActive ? "true" : "false");
+  });
+}
+
 function initializeSelectedContracts() {
   state.selectedContractCodes = new Set(allContractCodes());
 }
@@ -378,6 +475,30 @@ function shortDate(value) {
     month: "short",
     day: "2-digit",
   });
+}
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function renderExternalLink(label, url) {
+  const text = escapeHtml(label || url || "-");
+  if (!url) return text;
+  return `<a href="${escapeHtml(url)}" target="_blank" rel="noreferrer">${text}</a>`;
+}
+
+function carryModeLabel(mode) {
+  return mode === "source" ? "Source" : "Manual";
+}
+
+function carryRateInputValue(rate) {
+  const numeric = asNumber(rate);
+  return numeric === null ? "" : inputNumberValue(numeric * 100, 4);
 }
 
 function edgeClass(value) {
@@ -1038,18 +1159,116 @@ function plotlyLineTrace(label, color, x, y, options = {}) {
   };
 }
 
+function carryFairModel() {
+  return state.config?.fair_value_cost_of_carry || {};
+}
+
+function contractCarryFairForValues(dte, spotPrice) {
+  return fairSpreadForModel(carryFairModel(), dte, { spotPrice });
+}
+
+function contractCarryFairForRow(row, contract) {
+  return contractCarryFairForValues(
+    asNumber(row?.[`${contract.code}_dte`]),
+    asNumber(row?.spot_price),
+  );
+}
+
+function contractCarryEdgeForValues(spread, dte, spotPrice) {
+  const fair = contractCarryFairForValues(dte, spotPrice);
+  const actual = asNumber(spread);
+  return actual === null || fair === null ? null : actual - fair;
+}
+
+function contractCarryEdgeForRow(row, contract) {
+  return contractCarryEdgeForValues(
+    asNumber(row?.[`${contract.code}_spread`]),
+    asNumber(row?.[`${contract.code}_dte`]),
+    asNumber(row?.spot_price),
+  );
+}
+
+function pairActualSpreadForRow(row, pair) {
+  const saved = asNumber(row?.[`${pair.code}_actual`]);
+  if (saved !== null) return saved;
+  const farPrice = asNumber(row?.[`${pair.far}_price`]);
+  const nearPrice = asNumber(row?.[`${pair.near}_price`]);
+  return farPrice !== null && nearPrice !== null ? farPrice - nearPrice : null;
+}
+
+function calendarCarryFairForRow(row, pair) {
+  const spotPrice = asNumber(row?.spot_price);
+  const nearFair = contractCarryFairForValues(asNumber(row?.[`${pair.near}_dte`]), spotPrice);
+  const farFair = contractCarryFairForValues(asNumber(row?.[`${pair.far}_dte`]), spotPrice);
+  if (nearFair === null || farFair === null) return null;
+  return farFair - nearFair;
+}
+
+function calendarCarryEdgeForRow(row, pair) {
+  const actual = pairActualSpreadForRow(row, pair);
+  const fair = calendarCarryFairForRow(row, pair);
+  return actual === null || fair === null ? null : actual - fair;
+}
+
+function contractCarryFairForSnapshot(snapshot, contract) {
+  return contractCarryFairForValues(asNumber(contract?.dte), asNumber(snapshot?.spot?.price));
+}
+
+function contractCarryEdgeForSnapshot(snapshot, contract) {
+  return contractCarryEdgeForValues(
+    asNumber(contract?.spread),
+    asNumber(contract?.dte),
+    asNumber(snapshot?.spot?.price),
+  );
+}
+
+function snapshotWithCarryCalculations(snapshot) {
+  if (!snapshot || !state.config) return snapshot;
+  const spotPrice = asNumber(snapshot.spot?.price);
+  const contracts = (snapshot.contracts || []).map((contract) => {
+    const fairSpread = contractCarryFairForSnapshot(snapshot, contract);
+    const spread = asNumber(contract.spread);
+    const fairPrice = spotPrice !== null && fairSpread !== null ? spotPrice + fairSpread : null;
+    return {
+      ...contract,
+      fair_spread: fairSpread,
+      fair_price: fairPrice,
+      edge: spread !== null && fairSpread !== null ? spread - fairSpread : null,
+    };
+  });
+  const contractBySnapshotCode = new Map(contracts.map((contract) => [contract.code, contract]));
+  const pairs = (snapshot.pairs || state.pairs || []).map((pair) => {
+    const near = contractBySnapshotCode.get(pair.near);
+    const far = contractBySnapshotCode.get(pair.far);
+    const savedActual = asNumber(pair.actual_spread);
+    const farPrice = asNumber(far?.price);
+    const nearPrice = asNumber(near?.price);
+    const actual = savedActual !== null ? savedActual : farPrice !== null && nearPrice !== null ? farPrice - nearPrice : null;
+    const fair =
+      near?.fair_spread === null ||
+      near?.fair_spread === undefined ||
+      far?.fair_spread === null ||
+      far?.fair_spread === undefined
+        ? null
+        : far.fair_spread - near.fair_spread;
+    return {
+      ...pair,
+      actual_spread: actual,
+      fair_spread: fair,
+      edge: actual === null || fair === null ? null : actual - fair,
+    };
+  });
+  return { ...snapshot, contracts, pairs };
+}
+
 function snapshotFromRow(row) {
   if (!row) return null;
   const contracts = state.config.contracts.map((contract) => {
     const code = contract.code;
     const dte = asNumber(row[`${code}_dte`]);
-    const fairSpread =
-      asNumber(row[`${code}_fair_spread`]) ??
-      Math.max(
-        0,
-        state.config.fair_value.slope_per_day * (dte || 0) +
-          state.config.fair_value.intercept,
-      );
+    const spread = asNumber(row[`${code}_spread`]);
+    const fairSpread = contractCarryFairForRow(row, contract);
+    const spotPrice = asNumber(row.spot_price);
     return {
       ...contract,
       price: asNumber(row[`${code}_price`]),
@@ -1058,17 +1277,17 @@ function snapshotFromRow(row) {
       lag_minutes: asNumber(row[`${code}_lag_minutes`]),
       volume: asNumber(row[`${code}_volume`]),
       dte,
-      spread: asNumber(row[`${code}_spread`]),
+      spread,
       fair_spread: fairSpread,
-      fair_price: asNumber(row[`${code}_fair_price`]),
-      edge: asNumber(row[`${code}_edge`]),
+      fair_price: spotPrice !== null && fairSpread !== null ? spotPrice + fairSpread : null,
+      edge: spread !== null && fairSpread !== null ? spread - fairSpread : null,
     };
   });
   const pairs = state.pairs.map((pair) => ({
     ...pair,
-    actual_spread: asNumber(row[`${pair.code}_actual`]),
-    fair_spread: asNumber(row[`${pair.code}_fair`]),
-    edge: asNumber(row[`${pair.code}_edge`]),
+    actual_spread: pairActualSpreadForRow(row, pair),
+    fair_spread: calendarCarryFairForRow(row, pair),
+    edge: calendarCarryEdgeForRow(row, pair),
   }));
   return {
     timestamp_local: row.timestamp_local,
@@ -1089,11 +1308,14 @@ function snapshotFromRow(row) {
 
 function hasCompleteEdgeValues(row) {
   if (!row || !state.config) return false;
+  const hasSpot = asNumber(row.spot_price) !== null;
   const hasContractEdges = state.config.contracts.every(
-    (contract) => asNumber(row[`${contract.code}_edge`]) !== null,
+    (contract) =>
+      asNumber(row[`${contract.code}_spread`]) !== null &&
+      asNumber(row[`${contract.code}_dte`]) !== null,
   );
-  const hasPairEdges = state.pairs.every((pair) => asNumber(row[`${pair.code}_edge`]) !== null);
-  return hasContractEdges && hasPairEdges;
+  const hasPairActuals = state.pairs.every((pair) => pairActualSpreadForRow(row, pair) !== null);
+  return hasSpot && hasContractEdges && hasPairActuals;
 }
 
 function latestCompleteEdgeSnapshot() {
@@ -1101,7 +1323,7 @@ function latestCompleteEdgeSnapshot() {
   for (let index = rows.length - 1; index >= 0; index -= 1) {
     const row = rows[index];
     if (hasCompleteEdgeValues(row)) {
-      return snapshotFromRow(row);
+      return snapshotWithCarryCalculations(snapshotFromRow(row));
     }
   }
   return null;
@@ -1180,7 +1402,7 @@ function renderMarketStrip(snapshot) {
         <div class="metric-price">${money(contract.price)}</div>
         <div class="metric-grid">
           <div class="metric-mini"><span>Spread</span><strong>${money(contract.spread)}</strong></div>
-          <div class="metric-mini"><span>Fair</span><strong>${money(contract.fair_spread)}</strong></div>
+          <div class="metric-mini"><span>Carry Fair</span><strong>${money(contract.fair_spread)}</strong></div>
           <div class="metric-mini"><span>Edge</span><strong class="${edgeClass(contract.edge)}">${signed(contract.edge)}</strong></div>
           <div class="metric-mini"><span>Lag</span><strong class="${lagClass(contract.lag_minutes)}">${lagText(contract.lag_minutes)}</strong></div>
         </div>
@@ -1500,28 +1722,113 @@ function renderCarryInputs(snapshot) {
       : ratePercent(model.risk_free_rate);
 
   summary.textContent = treasury
-    ? `Treasury curve ${shortDate(treasury.as_of)}; storage/insurance/lease are config assumptions`
-    : "Treasury feed unavailable; using config fallback and assumptions";
+    ? `Treasury curve ${shortDate(treasury.as_of)}; other carry inputs include researched source notes`
+    : "Treasury feed unavailable; using config fallback and researched carry assumptions";
 
+  const latestContracts = sortContractsFarToNear(snapshot?.contracts || []);
   const componentCards = (payload?.components || [])
     .map((component) => {
       const isRiskFree = component.key === "risk_free_rate";
+      const mode = component.mode || model?.[`${component.key}_mode`] || "manual";
+      const sourceAvailable = component.source_available !== false;
       const value = isRiskFree && curve.length > 0 ? curveRange : ratePercent(component.rate);
-      const source = component.source_url
-        ? `<a href="${component.source_url}" target="_blank" rel="noreferrer">${component.source}</a>`
-        : component.source || "-";
+      const source = renderExternalLink(component.source, component.source_url);
+      const sourceRateText = isRiskFree
+        ? "Treasury curve by DTE"
+        : component.source_rate === null || component.source_rate === undefined
+          ? "No numeric source"
+          : ratePercent(component.source_rate);
+      const modeControls = `
+        <div class="carry-control" data-carry-control="${component.key}">
+          <div class="carry-mode-tabs" aria-label="${escapeHtml(component.label)} input mode">
+            <button
+              type="button"
+              data-carry-mode="${component.key}:source"
+              aria-pressed="${mode === "source" ? "true" : "false"}"
+              ${sourceAvailable ? "" : "disabled"}
+            >Source</button>
+            <button
+              type="button"
+              data-carry-mode="${component.key}:manual"
+              aria-pressed="${mode === "manual" ? "true" : "false"}"
+            >Manual</button>
+          </div>
+          <label class="carry-manual-field">
+            <span>Manual %/yr</span>
+            <input
+              type="number"
+              step="0.0001"
+              inputmode="decimal"
+              data-carry-rate-input="${component.key}"
+              value="${carryRateInputValue(component.manual_rate ?? component.rate)}"
+              ${mode === "manual" ? "" : "disabled"}
+            />
+          </label>
+          <div class="carry-control-note">
+            Using ${carryModeLabel(mode)} | Source ${escapeHtml(sourceRateText)}
+          </div>
+        </div>`;
+      const benchmark = component.benchmark?.rate
+        ? `<div class="carry-benchmark">
+            <span>${escapeHtml(component.benchmark.label || "Benchmark")}</span>
+            <strong>${ratePercent(component.benchmark.rate)}</strong>
+            <em>${escapeHtml(component.benchmark.note || "")}</em>
+          </div>`
+        : "";
+      const references = Array.isArray(component.references)
+        ? component.references
+            .slice(0, 4)
+            .map((reference) => renderExternalLink(reference.label, reference.url))
+            .join("")
+        : "";
+      const riskFreeUsedRates =
+        isRiskFree && latestContracts.length
+          ? `<div class="carry-benchmark">
+              <span>Used by current contracts</span>
+              <div class="carry-chip-row carry-chip-row-tight">
+                ${latestContracts
+                  .map(
+                    (contract) =>
+                      `<span class="carry-chip"><b>${escapeHtml(contract.code)}</b>${ratePercent(riskFreeRateForDte(model, contract.dte))}</span>`,
+                  )
+                  .join("")}
+              </div>
+              <em>Interpolated from the Treasury curve by each contract's DTE; the headline is the full curve range.</em>
+            </div>`
+          : "";
       return `
         <article class="carry-card">
           <div class="carry-card-head">
-            <strong>${component.label}</strong>
+            <strong>${escapeHtml(component.label)}</strong>
             <span class="carry-source ${component.status || "manual"}">${component.status || "manual"}</span>
           </div>
           <div class="carry-value">${value}</div>
+          ${modeControls}
           <div class="carry-note">${source}${component.as_of ? ` | ${shortDate(component.as_of)}` : ""}</div>
-          <div class="carry-note">${component.note || ""}</div>
+          <div class="carry-note">${escapeHtml(component.note || "")}</div>
+          ${riskFreeUsedRates}
+          ${benchmark}
+          ${references ? `<div class="carry-ref-row">${references}</div>` : ""}
         </article>`;
     })
     .join("");
+
+  const saveControls = `
+    <article class="carry-card carry-card-wide carry-save-card">
+      <div class="carry-save-row">
+        <div>
+          <strong>Carry Input Mode</strong>
+          <span>Choose Source or Manual per input, then save to config.json.</span>
+        </div>
+        <div class="cost-save">
+          <button id="carryInputSaveButton" class="icon-button" type="button" title="Save carry fair inputs">
+            <i data-lucide="save"></i>
+            <span>Save</span>
+          </button>
+          <span id="carryInputSaveStatus">Saved</span>
+        </div>
+      </div>
+    </article>`;
 
   const tenorCards = curve.length
     ? `
@@ -1541,7 +1848,6 @@ function renderCarryInputs(snapshot) {
       </article>`
     : "";
 
-  const latestContracts = sortContractsFarToNear(snapshot?.contracts || []);
   const contractRates = latestContracts.length
     ? `
       <article class="carry-card carry-card-wide">
@@ -1567,13 +1873,130 @@ function renderCarryInputs(snapshot) {
       </article>`
     : "";
 
+  const researchSources = Array.isArray(payload?.references)
+    ? `
+      <article class="carry-card carry-card-wide">
+        <div class="carry-card-head">
+          <strong>Research Sources</strong>
+          <span>${payload.researched_at ? `Checked ${shortDate(payload.researched_at)}` : "Source links"}</span>
+        </div>
+        <div class="carry-source-list">
+          ${payload.references
+            .map(
+              (reference) => `
+                <div>
+                  <span>${escapeHtml(reference.topic || "source")}</span>
+                  ${renderExternalLink(reference.label, reference.url)}
+                </div>`,
+            )
+            .join("")}
+        </div>
+      </article>`
+    : "";
+
   grid.innerHTML =
     componentCards ||
     tenorCards ||
-    contractRates
-      ? componentCards + tenorCards + contractRates
+    contractRates ||
+    researchSources
+      ? componentCards + saveControls + tenorCards + contractRates + researchSources
       : `<article class="carry-card"><div class="carry-note">Carry inputs unavailable</div></article>`;
   syncCarryInputsVisibility();
+}
+
+function markCarryInputsDirty() {
+  const status = document.querySelector("#carryInputSaveStatus");
+  if (status) status.textContent = "Unsaved";
+}
+
+function setCarryControlMode(control, mode) {
+  control.querySelectorAll("[data-carry-mode]").forEach((button) => {
+    const buttonMode = String(button.dataset.carryMode || "").split(":")[1];
+    button.setAttribute("aria-pressed", buttonMode === mode ? "true" : "false");
+  });
+  const input = control.querySelector("[data-carry-rate-input]");
+  if (input) input.disabled = mode !== "manual";
+  const note = control.querySelector(".carry-control-note");
+  if (note) {
+    const sourceText = note.textContent.split("| Source ")[1] || "";
+    note.textContent = `Using ${carryModeLabel(mode)} | Source ${sourceText}`;
+  }
+}
+
+function collectCarryInputPayload() {
+  const payload = {};
+  document.querySelectorAll("[data-carry-control]").forEach((control) => {
+    const key = control.dataset.carryControl;
+    const activeModeButton = control.querySelector("[data-carry-mode][aria-pressed='true']");
+    const mode = String(activeModeButton?.dataset.carryMode || "").split(":")[1] || "manual";
+    const input = control.querySelector("[data-carry-rate-input]");
+    const percentValue = asNumber(input?.value);
+    if (percentValue === null) {
+      throw new Error(`Manual rate is required for ${key}`);
+    }
+    payload[`${key}_mode`] = mode;
+    payload[key] = percentValue / 100;
+  });
+  return payload;
+}
+
+async function saveCarryInputSettings() {
+  const button = document.querySelector("#carryInputSaveButton");
+  const status = document.querySelector("#carryInputSaveStatus");
+  if (!button) return;
+  let payload;
+  try {
+    payload = collectCarryInputPayload();
+  } catch (error) {
+    if (status) status.textContent = "Check inputs";
+    setStatus("error", error.message);
+    return;
+  }
+
+  button.disabled = true;
+  if (status) status.textContent = "Saving...";
+  try {
+    const response = await postJson("/api/carry-inputs/update", payload);
+    if (response.config) state.config = response.config;
+    if (response.carry_inputs) state.carryInputs = response.carry_inputs;
+    if (state.carryInputs?.model && state.config?.fair_value_cost_of_carry) {
+      state.config.fair_value_cost_of_carry = {
+        ...state.config.fair_value_cost_of_carry,
+        ...state.carryInputs.model,
+      };
+    }
+    renderAll();
+    const nextStatus = document.querySelector("#carryInputSaveStatus");
+    if (nextStatus) nextStatus.textContent = "Saved";
+    setStatus("ok", "Carry inputs saved");
+  } catch (error) {
+    if (status) status.textContent = "Save failed";
+    setStatus("error", `Carry save failed: ${error.message}`);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function setupCarryInputControls() {
+  const grid = document.querySelector("#carryInputGrid");
+  if (!grid) return;
+  grid.addEventListener("click", (event) => {
+    const modeButton = event.target.closest("[data-carry-mode]");
+    if (modeButton && grid.contains(modeButton)) {
+      const [key, mode] = String(modeButton.dataset.carryMode || "").split(":");
+      if (!key || (mode !== "source" && mode !== "manual")) return;
+      const control = modeButton.closest("[data-carry-control]");
+      if (!control) return;
+      setCarryControlMode(control, mode);
+      markCarryInputsDirty();
+      return;
+    }
+    const saveButton = event.target.closest("#carryInputSaveButton");
+    if (saveButton && grid.contains(saveButton)) saveCarryInputSettings();
+  });
+  grid.addEventListener("input", (event) => {
+    if (event.target.matches("[data-carry-rate-input]")) markCarryInputsDirty();
+  });
 }
 
 function spotFuturesSdBandData(rows, contracts) {
@@ -1897,7 +2320,7 @@ function renderSeparateContract30Charts() {
       ),
       plotlyLineTrace(
         `${contract.code} ${fairFitLookbackLabel()} Fit`,
-        "#fb7185",
+        "#facc15",
         separateFitData.map((point) => point.x),
         separateFitData.map((point) => point.y),
         {
@@ -1993,24 +2416,38 @@ function renderEdgeCharts(snapshot) {
     edgeSnapshot.timestamp_local === snapshot?.timestamp_local
       ? "Latest complete data"
       : `Using latest complete data from ${shortTime(edgeSnapshot.timestamp_local || edgeSnapshot.timestamp_utc)}`;
-  if (contractSummary) contractSummary.textContent = sourceText;
+  const contractEdgeMode = currentContractEdgeMode();
+  const contractEdgeLabel = contractEdgeMode === "dynamic" ? "Dynamic Fair" : "Carry Fair";
+  if (contractSummary) {
+    contractSummary.textContent =
+      contractEdgeMode === "dynamic"
+        ? `${sourceText}; edge vs Dynamic Fair`
+        : `${sourceText}; edge vs Carry Fair Inputs`;
+  }
   if (dynamic90Summary) {
     dynamic90Summary.textContent =
       contractFitByCode.size > 0
         ? `${sourceText}; Separate ${fairFitLookbackLabel()} fit per contract`
         : `Separate ${fairFitLookbackLabel()} fit unavailable`;
   }
-  if (calendarSummary) calendarSummary.textContent = sourceText;
+  if (calendarSummary) calendarSummary.textContent = `${sourceText}; edge vs Theory Fair from Carry Inputs`;
 
   const activeCodes = new Set(selectedContracts().map((contract) => contract.code));
   const edgeContracts = sortContractsFarToNear(
     edgeSnapshot.contracts.filter((contract) => activeCodes.has(contract.code)),
   );
-  const contractBars = edgeContracts.map((contract) => ({
-    label: [contract.code, `vs ${spotLabel()}`],
-    tooltipLabel: `${contract.code} vs ${spotLabel()}`,
-    value: contract.edge,
-  }));
+  const contractBars = edgeContracts.map((contract) => {
+    const fair =
+      contractEdgeMode === "dynamic"
+        ? fairSpreadForModel(dynamicFairModel(), asNumber(contract.dte))
+        : contractCarryFairForSnapshot(edgeSnapshot, contract);
+    const spread = asNumber(contract.spread);
+    return {
+      label: [contract.code, `vs ${spotLabel()}`],
+      tooltipLabel: `${contract.code} vs ${spotLabel()}: Actual ${money(spread)} - ${contractEdgeLabel} ${money(fair)}`,
+      value: spread === null || fair === null ? null : spread - fair,
+    };
+  });
   const dynamic90Bars = edgeContracts.map((contract) => {
     const model = contractFitByCode.get(contract.code);
     const fair = model ? fairSpreadForModel(model, contract.dte) : null;
@@ -2023,12 +2460,13 @@ function renderEdgeCharts(snapshot) {
   });
   const pairBars = edgeSnapshot.pairs.map((pair) => ({
     label: pair.label,
-    tooltipLabel: pair.label,
-    value: pair.edge,
+    tooltipLabel: `${pair.label}: Actual ${money(pair.actual_spread)} - Theory Fair ${money(calendarCarryFairForSnapshot(edgeSnapshot, pair))}`,
+    value: calendarCarryEdgeForPair(edgeSnapshot, pair),
   }));
   renderBarEdgeChart("contractEdge", "#contractEdgeChart", contractBars);
   renderBarEdgeChart("contractDynamic90Edge", "#contractDynamic90EdgeChart", dynamic90Bars);
   renderBarEdgeChart("calendarEdge", "#calendarEdgeChart", pairBars);
+  syncContractEdgeModeTabs();
 }
 
 function renderSwingChart() {
@@ -2100,6 +2538,22 @@ function contractFairForMode(row, contract, mode) {
   return fairSpreadForModel(state.config.fair_value_cost_of_carry, dte, {
     spotPrice: asNumber(row.spot_price),
   });
+}
+
+function calendarCarryFairForSnapshot(snapshot, pair) {
+  const spotPrice = asNumber(snapshot?.spot?.price);
+  const near = snapshot?.contracts?.find((contract) => contract.code === pair.near);
+  const far = snapshot?.contracts?.find((contract) => contract.code === pair.far);
+  const nearFair = contractCarryFairForValues(asNumber(near?.dte), spotPrice);
+  const farFair = contractCarryFairForValues(asNumber(far?.dte), spotPrice);
+  if (nearFair === null || farFair === null) return null;
+  return farFair - nearFair;
+}
+
+function calendarCarryEdgeForPair(snapshot, pair) {
+  const actual = asNumber(pair.actual_spread);
+  const fair = calendarCarryFairForSnapshot(snapshot, pair);
+  return actual === null || fair === null ? null : actual - fair;
 }
 
 function sortedInsert(sorted, value) {
@@ -2392,7 +2846,7 @@ function renderHistoryCharts() {
     const palette = ["#38bdf8", "#f97316", "#22c55e"];
     const color = palette[index % palette.length];
     const actual = state.rows.map((row) => asNumber(row[`${pair.code}_actual`]));
-    const oldFair = state.rows.map((row) => asNumber(row[`${pair.code}_fair`]));
+    const theoryFairSeries = state.rows.map((row) => calendarCarryFairForRow(row, pair));
     return [
       plotlyLineTrace(pair.label, color, calendarDisplayX, calendarDisplayIndexes.map((pointIndex) => actual[pointIndex]), {
         width: 1.9,
@@ -2401,7 +2855,7 @@ function renderHistoryCharts() {
         customdata: calendarDisplayHoverTimes,
         hovertemplate: `${pair.label}<br>Date: %{customdata}<br>Spread: %{y:.2f} USD/oz<extra></extra>`,
       }),
-      plotlyLineTrace(index === 0 ? "Theory Fair" : `${pair.label} Theory`, "#eab308", calendarDisplayX, calendarDisplayIndexes.map((pointIndex) => oldFair[pointIndex]), {
+      plotlyLineTrace(index === 0 ? "Theory Fair" : `${pair.label} Theory`, "#eab308", calendarDisplayX, calendarDisplayIndexes.map((pointIndex) => theoryFairSeries[pointIndex]), {
         dash: true,
         width: 1.4,
         opacity: 0.9,
@@ -2421,7 +2875,7 @@ function renderHistoryCharts() {
   );
   const calendarOldSummary = document.querySelector("#calendarOldSummary");
   if (calendarOldSummary) {
-    calendarOldSummary.textContent = `Far month - near month, linear fair center | Last ${CALENDAR_SPREAD_DISPLAY_DAYS}D`;
+    calendarOldSummary.textContent = `Straight theory fair from Carry Fair Inputs | Last ${CALENDAR_SPREAD_DISPLAY_DAYS}D`;
   }
 
   const calendarRvWindowRows = 864;
@@ -2430,7 +2884,7 @@ function renderHistoryCharts() {
     const palette = ["#38bdf8", "#f97316", "#22c55e"];
     const color = palette[index % palette.length];
     const actual = state.rows.map((row) => asNumber(row[`${pair.code}_actual`]));
-    const center = rollingMedian(actual, calendarRvWindowRows, calendarRvMinRows);
+    const center = state.rows.map((row) => calendarCarryFairForRow(row, pair));
     const deviation = actual.map((value, pointIndex) => {
       const centerValue = asNumber(center[pointIndex]);
       if (value === null || centerValue === null) return null;
@@ -2487,7 +2941,7 @@ function renderHistoryCharts() {
     const lower3 = band(3, -1);
     const pointDetails = points.map(
       (point) =>
-        `${point.time}<br>Dynamic Fair ${money(point.center)} / Dev ${signed(point.deviation)} USD/oz<br>SD ${money(point.sd)} / 2SD ${money(point.twoSd)} / 3SD ${money(point.threeSd)}<br>${point.status}`,
+        `${point.time}<br>Theory Fair ${money(point.center)} / Dev ${signed(point.deviation)} USD/oz<br>SD ${money(point.sd)} / 2SD ${money(point.twoSd)} / 3SD ${money(point.threeSd)}<br>${point.status}`,
     );
 
     return [
@@ -2498,14 +2952,14 @@ function renderHistoryCharts() {
         customdata: calendarDisplayIndexes.map((pointIndex) => pointDetails[pointIndex]),
         hovertemplate: `${item.pair.label}<br>Spread: %{y:.2f} USD/oz<br>%{customdata}<extra></extra>`,
       }),
-      plotlyLineTrace(index === 0 ? "Dyn Fair" : `${item.pair.label} Dyn Fair`, "#facc15", calendarDisplayX, calendarDisplayIndexes.map((pointIndex) => item.center[pointIndex]), {
+      plotlyLineTrace(index === 0 ? "Theory Fair" : `${item.pair.label} Theory Fair`, "#facc15", calendarDisplayX, calendarDisplayIndexes.map((pointIndex) => item.center[pointIndex]), {
         dash: true,
         width: 1.35,
         opacity: 0.88,
         showlegend: false,
         legendgroup: item.pair.label,
         customdata: calendarDisplayIndexes.map((pointIndex) => pointDetails[pointIndex]),
-        hovertemplate: `${item.pair.label} Dynamic Fair<br>%{customdata}<extra></extra>`,
+        hovertemplate: `${item.pair.label} Theory Fair<br>%{customdata}<extra></extra>`,
       }),
       plotlyLineTrace(`${item.pair.label} +2SD`, item.color, calendarDisplayX, calendarDisplayIndexes.map((pointIndex) => upper2[pointIndex]), {
         dash: "dashdot",
@@ -2554,7 +3008,7 @@ function renderHistoryCharts() {
     if (strongestSdSignal) {
       calendarSdSummary.textContent = `${strongestSdSignal.pair}: Spread ${money(strongestSdSignal.actual)} vs Fair ${money(strongestSdSignal.center)} (${signed(strongestSdSignal.deviation)}), ${strongestSdSignal.status}; 2SD ${money(strongestSdSignal.twoSd)} / 3SD ${money(strongestSdSignal.threeSd)} | Last ${CALENDAR_SPREAD_DISPLAY_DAYS}D`;
     } else {
-      calendarSdSummary.textContent = `Dynamic fair with +/-2SD and +/-3SD bands | Last ${CALENDAR_SPREAD_DISPLAY_DAYS}D`;
+      calendarSdSummary.textContent = `Theory fair with +/-2SD and +/-3SD bands | Last ${CALENDAR_SPREAD_DISPLAY_DAYS}D`;
     }
   }
 
@@ -2601,7 +3055,7 @@ function renderHistoryCharts() {
     if (latest) calendarZScoreStats.push(latest);
     const pointDetails = points.map(
       (point) =>
-        `${point.time}<br>Spread ${money(point.actual)} / Fair ${money(point.center)}<br>Dev ${signed(point.deviation)} USD/oz / SD ${money(point.sd)}<br>${point.status}`,
+        `${point.time}<br>Spread ${money(point.actual)} / Theory Fair ${money(point.center)}<br>Dev ${signed(point.deviation)} USD/oz / SD ${money(point.sd)}<br>${point.status}`,
     );
     return plotlyLineTrace(item.pair.label, item.color, calendarDisplayX, calendarDisplayIndexes.map((pointIndex) => points[pointIndex].zScore), {
       width: 1.9,
@@ -2637,7 +3091,7 @@ function renderHistoryCharts() {
     if (strongestZScoreSignal) {
       calendarZScoreSummary.textContent = `${strongestZScoreSignal.pair}: Z ${signed(strongestZScoreSignal.zScore)}, ${strongestZScoreSignal.status}; Dev ${signed(strongestZScoreSignal.deviation)} USD/oz | Last ${CALENDAR_SPREAD_DISPLAY_DAYS}D`;
     } else {
-      calendarZScoreSummary.textContent = `Calendar spread deviation / rolling SD | Last ${CALENDAR_SPREAD_DISPLAY_DAYS}D`;
+      calendarZScoreSummary.textContent = `Calendar spread deviation from theory fair / rolling SD | Last ${CALENDAR_SPREAD_DISPLAY_DAYS}D`;
     }
   }
 
@@ -2647,6 +3101,277 @@ function renderHistoryCharts() {
     calendarZScoreTraces,
     "Calendar Spread Z-score",
     "arbitrage-gold-calendar-spread-z-score",
+  );
+
+  const calendarDynamicData = state.pairs.map((pair, index) => {
+    const palette = ["#38bdf8", "#f97316", "#22c55e"];
+    const color = palette[index % palette.length];
+    const actual = state.rows.map((row) => asNumber(row[`${pair.code}_actual`]));
+    const center = rollingMedian(actual, calendarRvWindowRows, calendarRvMinRows);
+    const deviation = actual.map((value, pointIndex) => {
+      const centerValue = asNumber(center[pointIndex]);
+      if (value === null || centerValue === null) return null;
+      return value - centerValue;
+    });
+    return { pair, color, actual, center, deviation };
+  });
+
+  const calendarDynamicEdgeSummary = document.querySelector("#calendarDynamicEdgeSummary");
+  const calendarDynamicEdgeStats = [];
+  const calendarDynamicEdgeBars = calendarDynamicData.map((item) => {
+    const points = item.actual.map((actual, pointIndex) => {
+      const center = item.center[pointIndex];
+      const deviation =
+        actual === null || asNumber(center) === null ? null : actual - center;
+      return {
+        pair: item.pair.label,
+        actual,
+        center,
+        deviation,
+        time: hoverTimes[pointIndex],
+      };
+    });
+    const latest = latestNumericPoint(points, "deviation");
+    if (latest) calendarDynamicEdgeStats.push(latest);
+    return {
+      label: item.pair.label,
+      tooltipLabel: latest
+        ? `${item.pair.label}: Actual ${money(latest.actual)} - Dynamic Fair ${money(latest.center)}`
+        : item.pair.label,
+      value: latest?.deviation ?? null,
+    };
+  });
+  renderBarEdgeChart("calendarDynamicEdge", "#calendarDynamicEdgeChart", calendarDynamicEdgeBars);
+  const strongestDynamicEdge = calendarDynamicEdgeStats.reduce(
+    (best, item) => (!best || Math.abs(item.deviation) > Math.abs(best.deviation) ? item : best),
+    null,
+  );
+  if (calendarDynamicEdgeSummary) {
+    calendarDynamicEdgeSummary.textContent = strongestDynamicEdge
+      ? `${strongestDynamicEdge.pair}: Spread ${money(strongestDynamicEdge.actual)} vs Dyn Fair ${money(strongestDynamicEdge.center)} (${signed(strongestDynamicEdge.deviation)}) | Last ${CALENDAR_SPREAD_DISPLAY_DAYS}D`
+      : `Far month - near month vs dynamic fair | Last ${CALENDAR_SPREAD_DISPLAY_DAYS}D`;
+  }
+
+  const calendarDynamicFairTraces = calendarDynamicData.flatMap((item, index) => [
+    plotlyLineTrace(item.pair.label, item.color, calendarDisplayX, calendarDisplayIndexes.map((pointIndex) => item.actual[pointIndex]), {
+      width: 1.9,
+      legendgroup: item.pair.label,
+      legendrank: 10 + index,
+      customdata: calendarDisplayHoverTimes,
+      hovertemplate: `${item.pair.label}<br>Date: %{customdata}<br>Spread: %{y:.2f} USD/oz<extra></extra>`,
+    }),
+    plotlyLineTrace(index === 0 ? "Dynamic Fair" : `${item.pair.label} Dynamic`, "#eab308", calendarDisplayX, calendarDisplayIndexes.map((pointIndex) => item.center[pointIndex]), {
+      dash: true,
+      width: 1.4,
+      opacity: 0.9,
+      showlegend: false,
+      legendgroup: item.pair.label,
+      customdata: calendarDisplayHoverTimes,
+      hovertemplate: `${item.pair.label} Dynamic Fair<br>Date: %{customdata}<br>Dynamic Fair: %{y:.2f} USD/oz<extra></extra>`,
+    }),
+  ]);
+  renderPlotlyLineChart(
+    "calendarDynamicFair",
+    "#calendarDynamicFairChart",
+    calendarDynamicFairTraces,
+    "Calendar Spread Dynamic Fair (USD/oz)",
+    "arbitrage-gold-calendar-spread-dynamic-fair",
+  );
+  const calendarDynamicFairSummary = document.querySelector("#calendarDynamicFairSummary");
+  if (calendarDynamicFairSummary) {
+    calendarDynamicFairSummary.textContent = `Rolling median dynamic fair | Last ${CALENDAR_SPREAD_DISPLAY_DAYS}D`;
+  }
+
+  const calendarDynamicSdSummary = document.querySelector("#calendarDynamicSdSummary");
+  const calendarDynamicSdStats = [];
+  const calendarDynamicSdTraces = calendarDynamicData.flatMap((item, index) => {
+    const sdValues = rollingStdDev(item.deviation, calendarRvWindowRows, calendarRvMinRows);
+    const points = item.actual.map((actual, pointIndex) => {
+      const center = item.center[pointIndex];
+      const deviation = item.deviation[pointIndex];
+      const sd = sdValues[pointIndex];
+      const twoSd = sd === null ? null : sd * 2;
+      const threeSd = sd === null ? null : sd * 3;
+      let status = "SD pending";
+      if (sd !== null && sd > 0 && deviation !== null) {
+        const absDeviation = Math.abs(deviation);
+        if (absDeviation >= threeSd) {
+          status = deviation > 0 ? "above +3SD" : "below -3SD";
+        } else if (absDeviation >= twoSd) {
+          status = deviation > 0 ? "above +2SD" : "below -2SD";
+        } else {
+          status = "inside +/-2SD";
+        }
+      }
+      return {
+        pair: item.pair.label,
+        actual,
+        center,
+        deviation,
+        sd,
+        twoSd,
+        threeSd,
+        sdDistance: sd !== null && sd > 0 && deviation !== null ? deviation / sd : null,
+        status,
+        time: hoverTimes[pointIndex],
+      };
+    });
+    const latest = latestNumericPoint(points, "sdDistance");
+    if (latest) calendarDynamicSdStats.push(latest);
+    const band = (multiplier, direction) =>
+      points.map((point) =>
+        asNumber(point.center) === null || asNumber(point.sd) === null
+          ? null
+          : point.center + direction * multiplier * point.sd,
+      );
+    const upper2 = band(2, 1);
+    const lower2 = band(2, -1);
+    const upper3 = band(3, 1);
+    const lower3 = band(3, -1);
+    const pointDetails = points.map(
+      (point) =>
+        `${point.time}<br>Dynamic Fair ${money(point.center)} / Dev ${signed(point.deviation)} USD/oz<br>SD ${money(point.sd)} / 2SD ${money(point.twoSd)} / 3SD ${money(point.threeSd)}<br>${point.status}`,
+    );
+
+    return [
+      plotlyLineTrace(item.pair.label, item.color, calendarDisplayX, calendarDisplayIndexes.map((pointIndex) => item.actual[pointIndex]), {
+        width: 1.9,
+        legendgroup: item.pair.label,
+        legendrank: 10 + index,
+        customdata: calendarDisplayIndexes.map((pointIndex) => pointDetails[pointIndex]),
+        hovertemplate: `${item.pair.label}<br>Spread: %{y:.2f} USD/oz<br>%{customdata}<extra></extra>`,
+      }),
+      plotlyLineTrace(index === 0 ? "Dynamic Fair" : `${item.pair.label} Dynamic Fair`, "#facc15", calendarDisplayX, calendarDisplayIndexes.map((pointIndex) => item.center[pointIndex]), {
+        dash: true,
+        width: 1.35,
+        opacity: 0.88,
+        showlegend: false,
+        legendgroup: item.pair.label,
+        customdata: calendarDisplayIndexes.map((pointIndex) => pointDetails[pointIndex]),
+        hovertemplate: `${item.pair.label} Dynamic Fair<br>%{customdata}<extra></extra>`,
+      }),
+      plotlyLineTrace(`${item.pair.label} +2SD`, item.color, calendarDisplayX, calendarDisplayIndexes.map((pointIndex) => upper2[pointIndex]), {
+        dash: "dashdot",
+        width: 1,
+        opacity: 0.48,
+        showlegend: false,
+        legendgroup: item.pair.label,
+        customdata: calendarDisplayIndexes.map((pointIndex) => pointDetails[pointIndex]),
+        hovertemplate: `${item.pair.label} +2SD band<br>Band: %{y:.2f} USD/oz<br>%{customdata}<extra></extra>`,
+      }),
+      plotlyLineTrace(`${item.pair.label} -2SD`, item.color, calendarDisplayX, calendarDisplayIndexes.map((pointIndex) => lower2[pointIndex]), {
+        dash: "dashdot",
+        width: 1,
+        opacity: 0.48,
+        showlegend: false,
+        legendgroup: item.pair.label,
+        customdata: calendarDisplayIndexes.map((pointIndex) => pointDetails[pointIndex]),
+        hovertemplate: `${item.pair.label} -2SD band<br>Band: %{y:.2f} USD/oz<br>%{customdata}<extra></extra>`,
+      }),
+      plotlyLineTrace(`${item.pair.label} +3SD`, item.color, calendarDisplayX, calendarDisplayIndexes.map((pointIndex) => upper3[pointIndex]), {
+        dash: "dot",
+        width: 0.9,
+        opacity: 0.34,
+        showlegend: false,
+        legendgroup: item.pair.label,
+        customdata: calendarDisplayIndexes.map((pointIndex) => pointDetails[pointIndex]),
+        hovertemplate: `${item.pair.label} +3SD band<br>Band: %{y:.2f} USD/oz<br>%{customdata}<extra></extra>`,
+      }),
+      plotlyLineTrace(`${item.pair.label} -3SD`, item.color, calendarDisplayX, calendarDisplayIndexes.map((pointIndex) => lower3[pointIndex]), {
+        dash: "dot",
+        width: 0.9,
+        opacity: 0.34,
+        showlegend: false,
+        legendgroup: item.pair.label,
+        customdata: calendarDisplayIndexes.map((pointIndex) => pointDetails[pointIndex]),
+        hovertemplate: `${item.pair.label} -3SD band<br>Band: %{y:.2f} USD/oz<br>%{customdata}<extra></extra>`,
+      }),
+    ];
+  });
+  const strongestDynamicSdSignal = calendarDynamicSdStats.reduce(
+    (best, item) => (!best || Math.abs(item.sdDistance) > Math.abs(best.sdDistance) ? item : best),
+    null,
+  );
+  if (calendarDynamicSdSummary) {
+    calendarDynamicSdSummary.textContent = strongestDynamicSdSignal
+      ? `${strongestDynamicSdSignal.pair}: Spread ${money(strongestDynamicSdSignal.actual)} vs Dyn Fair ${money(strongestDynamicSdSignal.center)} (${signed(strongestDynamicSdSignal.deviation)}), ${strongestDynamicSdSignal.status}; 2SD ${money(strongestDynamicSdSignal.twoSd)} / 3SD ${money(strongestDynamicSdSignal.threeSd)} | Last ${CALENDAR_SPREAD_DISPLAY_DAYS}D`
+      : `Dynamic fair with +/-2SD and +/-3SD bands | Last ${CALENDAR_SPREAD_DISPLAY_DAYS}D`;
+  }
+  renderPlotlyLineChart(
+    "calendarDynamicSd",
+    "#calendarDynamicSdChart",
+    calendarDynamicSdTraces,
+    "Calendar Spread Dynamic SD Bands (USD/oz)",
+    "arbitrage-gold-calendar-spread-dynamic-sd-bands",
+  );
+
+  const calendarDynamicZScoreSummary = document.querySelector("#calendarDynamicZScoreSummary");
+  const calendarDynamicZScoreStats = [];
+  const calendarDynamicZScoreTraces = calendarDynamicData.map((item, index) => {
+    const sdValues = rollingStdDev(item.deviation, calendarRvWindowRows, calendarRvMinRows);
+    const points = item.actual.map((actual, pointIndex) => {
+      const center = item.center[pointIndex];
+      const deviation = item.deviation[pointIndex];
+      const sd = sdValues[pointIndex];
+      const zScore = sd !== null && sd > 0 && deviation !== null ? deviation / sd : null;
+      let status = "Z pending";
+      if (zScore !== null) {
+        const absZ = Math.abs(zScore);
+        if (absZ >= 3) {
+          status = zScore > 0 ? "above +3SD" : "below -3SD";
+        } else if (absZ >= 2) {
+          status = zScore > 0 ? "above +2SD" : "below -2SD";
+        } else {
+          status = "inside +/-2SD";
+        }
+      }
+      return {
+        pair: item.pair.label,
+        actual,
+        center,
+        deviation,
+        sd,
+        zScore,
+        status,
+        time: hoverTimes[pointIndex],
+      };
+    });
+    const latest = latestNumericPoint(points, "zScore");
+    if (latest) calendarDynamicZScoreStats.push(latest);
+    const pointDetails = points.map(
+      (point) =>
+        `${point.time}<br>Spread ${money(point.actual)} / Dynamic Fair ${money(point.center)}<br>Dev ${signed(point.deviation)} USD/oz / SD ${money(point.sd)}<br>${point.status}`,
+    );
+    return plotlyLineTrace(item.pair.label, item.color, calendarDisplayX, calendarDisplayIndexes.map((pointIndex) => points[pointIndex].zScore), {
+      width: 1.9,
+      legendgroup: item.pair.label,
+      legendrank: 10 + index,
+      customdata: calendarDisplayIndexes.map((pointIndex) => pointDetails[pointIndex]),
+      hovertemplate: `${item.pair.label}<br>Z-score: %{y:.2f}<br>%{customdata}<extra></extra>`,
+    });
+  });
+  calendarDynamicZScoreTraces.push(
+    zReferenceLine("Z = 0", 0, "#eab308", true, 1.3, 0.92, true, "calendarDynamicZZero", 80),
+    zReferenceLine("+/-2 / +/-3 SD", 2, "#fb923c", "dashdot", 1.05, 0.7, true, "calendarDynamicZThresholds", 90),
+    zReferenceLine("-2 SD", -2, "#fb923c", "dashdot", 1.05, 0.7, false, "calendarDynamicZThresholds", 91),
+    zReferenceLine("+3 SD", 3, "#f87171", "dot", 1, 0.64, false, "calendarDynamicZThresholds", 92),
+    zReferenceLine("-3 SD", -3, "#f87171", "dot", 1, 0.64, false, "calendarDynamicZThresholds", 93),
+  );
+  const strongestDynamicZScoreSignal = calendarDynamicZScoreStats.reduce(
+    (best, item) => (!best || Math.abs(item.zScore) > Math.abs(best.zScore) ? item : best),
+    null,
+  );
+  if (calendarDynamicZScoreSummary) {
+    calendarDynamicZScoreSummary.textContent = strongestDynamicZScoreSignal
+      ? `${strongestDynamicZScoreSignal.pair}: Z ${signed(strongestDynamicZScoreSignal.zScore)}, ${strongestDynamicZScoreSignal.status}; Dev ${signed(strongestDynamicZScoreSignal.deviation)} USD/oz | Last ${CALENDAR_SPREAD_DISPLAY_DAYS}D`
+      : `Calendar spread deviation from dynamic fair / rolling SD | Last ${CALENDAR_SPREAD_DISPLAY_DAYS}D`;
+  }
+  renderPlotlyLineChart(
+    "calendarDynamicZScore",
+    "#calendarDynamicZScoreChart",
+    calendarDynamicZScoreTraces,
+    "Calendar Spread Dynamic Z-score",
+    "arbitrage-gold-calendar-spread-dynamic-z-score",
   );
 }
 
@@ -2678,7 +3403,20 @@ function renderTable() {
       <tr>
         ${columns
           .map((column) => {
-            const raw = row[column];
+            const contract = state.config.contracts.find(
+              (item) => column === `${item.code}_fair_spread` || column === `${item.code}_edge`,
+            );
+            const pair = state.pairs.find((item) => column === `${item.code}_fair` || column === `${item.code}_edge`);
+            let raw = row[column];
+            if (contract && column === `${contract.code}_fair_spread`) {
+              raw = contractCarryFairForRow(row, contract);
+            } else if (contract && column === `${contract.code}_edge`) {
+              raw = contractCarryEdgeForRow(row, contract);
+            } else if (pair && column === `${pair.code}_fair`) {
+              raw = calendarCarryFairForRow(row, pair);
+            } else if (pair && column === `${pair.code}_edge`) {
+              raw = calendarCarryEdgeForRow(row, pair);
+            }
             const numeric = asNumber(raw);
             const value =
               column.includes("timestamp") || numeric === null ? raw || "-" : money(numeric);
@@ -2698,7 +3436,7 @@ function renderTable() {
 
 function renderAll() {
   const latestRow = state.rows[state.rows.length - 1];
-  const snapshot = state.latest || snapshotFromRow(latestRow);
+  const snapshot = snapshotWithCarryCalculations(state.latest || snapshotFromRow(latestRow));
   renderMarketStrip(snapshot);
   renderBasisReturnForecast(snapshot);
   renderBasisNetReturnForecast(snapshot);
@@ -2709,6 +3447,7 @@ function renderAll() {
   renderEdgeCharts(snapshot);
   renderHistoryCharts();
   renderTable();
+  syncCalendarSectionsVisibility();
   if (window.lucide) window.lucide.createIcons();
 }
 
@@ -2890,7 +3629,10 @@ async function backfillHistory() {
 function setupActions() {
   setupWorkspaceTabs();
   setupBasisNetCostControls();
+  setupCarryInputControls();
   setupSpotFuturesTechControls();
+  syncCalendarSectionsVisibility();
+  syncContractEdgeModeTabs();
   const carryToggle = document.querySelector("#carryInputToggleButton");
   if (carryToggle) {
     carryToggle.addEventListener("click", () => {
@@ -2900,6 +3642,29 @@ function setupActions() {
       if (window.lucide) window.lucide.createIcons();
     });
   }
+  [
+    { button: "#calendarTheoryToggleButton", section: "theory", stateKey: "calendarTheoryOpen" },
+    { button: "#calendarDynamicToggleButton", section: "dynamic", stateKey: "calendarDynamicOpen" },
+  ].forEach(({ button, section, stateKey }) => {
+    const toggle = document.querySelector(button);
+    if (!toggle) return;
+    toggle.addEventListener("click", () => {
+      state[stateKey] = !state[stateKey];
+      saveCalendarSectionState(section);
+      syncCalendarSectionVisibility(section);
+      if (window.lucide) window.lucide.createIcons();
+    });
+  });
+  document.querySelectorAll("[data-contract-edge-mode]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const mode = button.dataset.contractEdgeMode;
+      if (mode !== "dynamic" && mode !== "carry") return;
+      state.contractEdgeMode = mode;
+      saveContractEdgeModeState();
+      syncContractEdgeModeTabs();
+      renderEdgeCharts(state.latest || snapshotFromRow(state.rows[state.rows.length - 1]));
+    });
+  });
   document.querySelector("#refreshButton").addEventListener("click", () => refreshAndSave());
   document.querySelector("#backfillButton").addEventListener("click", () => backfillHistory().catch(() => undefined));
   document.querySelector("#autoButton").addEventListener("click", () => toggleAutoRefresh());
@@ -2950,6 +3715,8 @@ async function boot() {
   loadTradingCostOverrides();
   loadNetCostControlsState();
   loadCarryInputsState();
+  loadCalendarSectionState();
+  loadContractEdgeModeState();
   loadSpotFuturesTechState();
   setupActions();
   try {

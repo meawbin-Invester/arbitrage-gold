@@ -152,7 +152,13 @@
           <section class="panel">
             <div class="panel-head">
               <h2>Futures vs APX.AUP100 Edge</h2>
-              <span id="contractEdgeSummary">Actual futures basis - fair basis</span>
+              <div class="panel-head-actions chart-control-row">
+                <span id="contractEdgeSummary">Actual futures basis - Carry Fair basis</span>
+                <div id="contractEdgeModeTabs" class="edge-mode-tabs" aria-label="Futures edge fair model">
+                  <button type="button" data-contract-edge-mode="dynamic" aria-pressed="false">Dynamic</button>
+                  <button type="button" data-contract-edge-mode="carry" aria-pressed="true">Carry</button>
+                </div>
+              </div>
             </div>
             <div class="chart-box">
               <canvas id="contractEdgeChart"></canvas>
@@ -221,47 +227,113 @@
             </div>
           </section>
 
-          <section class="section-divider" aria-label="Calendar Spread section">
-            <h2>Calendar Spread</h2>
+          <section class="section-divider collapsible-section-head" aria-label="Calendar Spread theory fair section">
+            <h2>Calendar Spread Theory Fair</h2>
+            <button
+              id="calendarTheoryToggleButton"
+              class="icon-button ghost compact-action"
+              type="button"
+              aria-expanded="true"
+              aria-controls="calendarEdgePanel calendarTheoryFairPanel calendarTheorySdPanel calendarTheoryZScorePanel"
+              title="Show or hide calendar spread theory fair charts"
+            >
+              <i data-lucide="eye-off"></i>
+              <span>Hide</span>
+            </button>
           </section>
 
-          <section class="panel">
+          <section id="calendarEdgePanel" class="panel" data-calendar-section="theory">
             <div class="panel-head">
               <h2>Calendar Spread Edge</h2>
-              <span id="calendarEdgeSummary">Far month - near month</span>
+              <span id="calendarEdgeSummary">Far month - near month vs theory fair</span>
             </div>
             <div class="chart-box">
               <canvas id="calendarEdgeChart"></canvas>
             </div>
           </section>
 
-          <section class="panel">
+          <section id="calendarTheoryFairPanel" class="panel" data-calendar-section="theory">
             <div class="panel-head">
               <h2>Calendar Spread - Theory Fair</h2>
-              <span id="calendarOldSummary">Far month - near month, linear fair center</span>
+              <span id="calendarOldSummary">Far month - near month, theory fair from Carry Fair Inputs</span>
             </div>
             <div class="chart-box compact-chart">
               <div id="calendarOldChart" class="plot-container"></div>
             </div>
           </section>
 
-          <section class="panel">
+          <section id="calendarTheorySdPanel" class="panel" data-calendar-section="theory">
             <div class="panel-head">
               <h2>Calendar Spread SD Bands</h2>
-              <span id="calendarSdSummary">Dynamic fair with +/-2SD and +/-3SD bands</span>
+              <span id="calendarSdSummary">Theory fair with +/-2SD and +/-3SD bands</span>
             </div>
             <div class="chart-box compact-chart">
               <div id="calendarSdChart" class="plot-container"></div>
             </div>
           </section>
 
-          <section class="panel">
+          <section id="calendarTheoryZScorePanel" class="panel" data-calendar-section="theory">
             <div class="panel-head">
               <h2>Calendar Spread Z-Score</h2>
-              <span id="calendarZScoreSummary">Calendar spread deviation / rolling SD</span>
+              <span id="calendarZScoreSummary">Calendar spread deviation from theory fair / rolling SD</span>
             </div>
             <div class="chart-box compact-chart">
               <div id="calendarZScoreChart" class="plot-container"></div>
+            </div>
+          </section>
+
+          <section class="section-divider collapsible-section-head" aria-label="Calendar Spread dynamic fair section">
+            <h2>Calendar Spread Dynamic Fair</h2>
+            <button
+              id="calendarDynamicToggleButton"
+              class="icon-button ghost compact-action"
+              type="button"
+              aria-expanded="true"
+              aria-controls="calendarDynamicEdgePanel calendarDynamicFairPanel calendarDynamicSdPanel calendarDynamicZScorePanel"
+              title="Show or hide calendar spread dynamic fair charts"
+            >
+              <i data-lucide="eye-off"></i>
+              <span>Hide</span>
+            </button>
+          </section>
+
+          <section id="calendarDynamicEdgePanel" class="panel" data-calendar-section="dynamic">
+            <div class="panel-head">
+              <h2>Calendar Spread Dynamic Edge</h2>
+              <span id="calendarDynamicEdgeSummary">Far month - near month vs dynamic fair</span>
+            </div>
+            <div class="chart-box">
+              <canvas id="calendarDynamicEdgeChart"></canvas>
+            </div>
+          </section>
+
+          <section id="calendarDynamicFairPanel" class="panel" data-calendar-section="dynamic">
+            <div class="panel-head">
+              <h2>Calendar Spread - Dynamic Fair</h2>
+              <span id="calendarDynamicFairSummary">Rolling dynamic fair from spread history</span>
+            </div>
+            <div class="chart-box compact-chart">
+              <div id="calendarDynamicFairChart" class="plot-container"></div>
+            </div>
+          </section>
+
+          <section id="calendarDynamicSdPanel" class="panel" data-calendar-section="dynamic">
+            <div class="panel-head">
+              <h2>Calendar Spread Dynamic SD Bands</h2>
+              <span id="calendarDynamicSdSummary">Dynamic fair with +/-2SD and +/-3SD bands</span>
+            </div>
+            <div class="chart-box compact-chart">
+              <div id="calendarDynamicSdChart" class="plot-container"></div>
+            </div>
+          </section>
+
+          <section id="calendarDynamicZScorePanel" class="panel" data-calendar-section="dynamic">
+            <div class="panel-head">
+              <h2>Calendar Spread Dynamic Z-Score</h2>
+              <span id="calendarDynamicZScoreSummary">Calendar spread deviation from dynamic fair / rolling SD</span>
+            </div>
+            <div class="chart-box compact-chart">
+              <div id="calendarDynamicZScoreChart" class="plot-container"></div>
             </div>
           </section>
 

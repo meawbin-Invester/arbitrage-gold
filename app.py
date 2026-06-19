@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import mimetypes
 import os
 import re
@@ -62,6 +63,36 @@ TREASURY_YIELD_CURVE_URL = (
     "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml"
 )
 TREASURY_YIELD_CURVE_DATA_KEY = "daily_treasury_yield_curve"
+CME_STORAGE_FEES_URL = "https://www.cmegroup.com/education/brochures-and-handbooks/storage-providers-and-fees"
+CME_RULEBOOK_CHAPTER_7_URL = "https://www.cmegroup.com/rulebook/NYMEX/1/7.pdf"
+CME_PRECIOUS_METALS_DELIVERY_URL = (
+    "https://www.cmegroup.com/trading/metals/files/precious-metals-physical-delivery-process-2025.pdf"
+)
+TEXAS_BULLION_PRICING_URL = "https://texasbulliondepository.gov/pricing"
+TEXAS_BULLION_INSURANCE_URL = "https://texasbulliondepository.gov/depository-insurance"
+LBMA_VAULTING_GUIDELINES_URL = (
+    "https://www.lbma.org.uk/market-standards/vaulting/vaults-best-practice-guidelines"
+)
+WGC_GOLD_DEPOSIT_RATES_URL = "https://www.gold.org/goldhub/research/gold-deposit-rates-guidance-paper"
+LBMA_OTC_LENDING_URL = "https://www.lbma.org.uk/publications/the-otc-guide/lending-and-borrowing-metal"
+NBER_THEORY_OF_STORAGE_URL = "https://www.nber.org/system/files/working_papers/w13249/w13249.pdf"
+CME_GC_CONTRACT_SIZE_OZ = 100.0
+CME_GC_MAX_STORAGE_PER_MONTH = 20.0
+CARRY_RATE_FIELDS = [
+    "risk_free_rate",
+    "storage_rate",
+    "insurance_rate",
+    "lease_rate",
+    "convenience_yield",
+]
+CARRY_RATE_MODE_FIELDS = {field: f"{field}_mode" for field in CARRY_RATE_FIELDS}
+CARRY_RATE_DEFAULT_MODES = {
+    "risk_free_rate": "source",
+    "storage_rate": "manual",
+    "insurance_rate": "manual",
+    "lease_rate": "manual",
+    "convenience_yield": "manual",
+}
 TREASURY_TENOR_FIELDS = [
     ("1M", 30, "BC_1MONTH"),
     ("2M", 60, "BC_2MONTH"),
@@ -245,76 +276,264 @@ def fetch_treasury_yield_curve() -> dict[str, Any]:
     }
 
 
+def latest_history_spot_price() -> float | None:
+    try:
+        rows = read_history(limit=1, compact=True)
+    except Exception:  # noqa: BLE001
+        return None
+    for row in reversed(rows):
+        try:
+            value = float(row.get("spot_price"))
+        except (TypeError, ValueError):
+            continue
+        if value > 0:
+            return value
+    return None
+
+
+def cme_storage_benchmark(spot_price: float | None) -> dict[str, Any]:
+    annual_cost = CME_GC_MAX_STORAGE_PER_MONTH * 12
+    rate = None
+    if spot_price and spot_price > 0:
+        rate = annual_cost / (CME_GC_CONTRACT_SIZE_OZ * spot_price)
+    return {
+        "label": "CME GC max storage benchmark",
+        "rate": rate,
+        "monthly_fee_per_contract": CME_GC_MAX_STORAGE_PER_MONTH,
+        "contract_size_oz": CME_GC_CONTRACT_SIZE_OZ,
+        "annual_cost_per_contract": annual_cost,
+        "spot_price": spot_price,
+        "source": "CME Group Rulebook Chapter 7",
+        "source_url": CME_RULEBOOK_CHAPTER_7_URL,
+        "note": (
+            "CME lists Gold (GC) maximum storage at $20 per contract; "
+            "CME delivery examples prorate monthly storage by delivery days."
+        ),
+    }
+
+
+def carry_source_references(treasury: dict[str, Any] | None) -> list[dict[str, str]]:
+    references = [
+        {
+            "label": "U.S. Treasury par yield curve",
+            "url": treasury["source_url"] if treasury else TREASURY_YIELD_CURVE_URL,
+            "topic": "risk-free",
+        },
+        {
+            "label": "CME storage providers and fees",
+            "url": CME_STORAGE_FEES_URL,
+            "topic": "storage",
+        },
+        {
+            "label": "CME Rulebook Chapter 7",
+            "url": CME_RULEBOOK_CHAPTER_7_URL,
+            "topic": "storage",
+        },
+        {
+            "label": "CME precious-metals delivery process",
+            "url": CME_PRECIOUS_METALS_DELIVERY_URL,
+            "topic": "storage",
+        },
+        {
+            "label": "Texas Bullion Depository pricing",
+            "url": TEXAS_BULLION_PRICING_URL,
+            "topic": "storage/insurance",
+        },
+        {
+            "label": "Texas Bullion Depository insurance",
+            "url": TEXAS_BULLION_INSURANCE_URL,
+            "topic": "insurance",
+        },
+        {
+            "label": "LBMA vaulting best-practice guidelines",
+            "url": LBMA_VAULTING_GUIDELINES_URL,
+            "topic": "insurance",
+        },
+        {
+            "label": "World Gold Council gold deposit rates",
+            "url": WGC_GOLD_DEPOSIT_RATES_URL,
+            "topic": "lease",
+        },
+        {
+            "label": "LBMA OTC guide: lending and borrowing metal",
+            "url": LBMA_OTC_LENDING_URL,
+            "topic": "lease",
+        },
+        {
+            "label": "NBER theory of storage paper",
+            "url": NBER_THEORY_OF_STORAGE_URL,
+            "topic": "convenience yield",
+        },
+    ]
+    return references
+
+
+def component_references(references: list[dict[str, str]], *topics: str) -> list[dict[str, str]]:
+    wanted = set(topics)
+    return [
+        reference
+        for reference in references
+        if any(topic in str(reference.get("topic", "")) for topic in wanted)
+    ]
+
+
+def carry_rate_mode(config: dict[str, Any], field: str) -> str:
+    mode = str(config.get(CARRY_RATE_MODE_FIELDS[field]) or CARRY_RATE_DEFAULT_MODES[field]).strip().lower()
+    return mode if mode in {"source", "manual"} else CARRY_RATE_DEFAULT_MODES[field]
+
+
+def carry_manual_rate(config: dict[str, Any], field: str) -> float:
+    return as_float(config.get(field)) or 0.0
+
+
+def carry_source_rate(field: str, storage_benchmark: dict[str, Any]) -> float | None:
+    if field == "storage_rate":
+        return as_float(storage_benchmark.get("rate"))
+    if field in {"insurance_rate", "lease_rate", "convenience_yield"}:
+        return 0.0
+    return None
+
+
+def apply_carry_input_modes(
+    config: dict[str, Any],
+    treasury: dict[str, Any] | None,
+    storage_benchmark: dict[str, Any],
+) -> dict[str, Any]:
+    model = dict(config)
+    risk_mode = carry_rate_mode(config, "risk_free_rate")
+    model["risk_free_rate_mode"] = risk_mode
+    model["risk_free_rate"] = carry_manual_rate(config, "risk_free_rate")
+    model.pop("risk_free_curve", None)
+    if risk_mode == "source" and treasury:
+        model["risk_free_curve"] = treasury["curve"]
+        model["risk_free_rate_source"] = treasury["source"]
+        model["risk_free_rate_source_url"] = treasury["source_url"]
+        model["risk_free_rate_as_of"] = treasury["as_of"]
+
+    for field in ["storage_rate", "insurance_rate", "lease_rate", "convenience_yield"]:
+        mode = carry_rate_mode(config, field)
+        manual_rate = carry_manual_rate(config, field)
+        source_rate = carry_source_rate(field, storage_benchmark)
+        model[CARRY_RATE_MODE_FIELDS[field]] = mode
+        model[field] = source_rate if mode == "source" and source_rate is not None else manual_rate
+    return model
+
+
 def build_carry_inputs() -> dict[str, Any]:
     cache_key = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H")
     with CARRY_INPUTS_CACHE_LOCK:
         if CARRY_INPUTS_CACHE["key"] == cache_key and CARRY_INPUTS_CACHE["payload"] is not None:
             return CARRY_INPUTS_CACHE["payload"]
 
-    base_model = dict(CONFIG.get("fair_value_cost_of_carry", {}))
+    configured_model = dict(CONFIG.get("fair_value_cost_of_carry", {}))
     errors: list[str] = []
     treasury: dict[str, Any] | None = None
+    spot_price = latest_history_spot_price()
+    storage_benchmark = cme_storage_benchmark(spot_price)
     try:
         treasury = fetch_treasury_yield_curve()
-        base_model["risk_free_curve"] = treasury["curve"]
-        base_model["risk_free_rate_source"] = treasury["source"]
-        base_model["risk_free_rate_source_url"] = treasury["source_url"]
-        base_model["risk_free_rate_as_of"] = treasury["as_of"]
     except Exception as exc:  # noqa: BLE001
         errors.append(str(exc))
 
+    base_model = apply_carry_input_modes(configured_model, treasury, storage_benchmark)
+    references = carry_source_references(treasury)
+    risk_free_mode = carry_rate_mode(configured_model, "risk_free_rate")
+    storage_mode = carry_rate_mode(configured_model, "storage_rate")
+    insurance_mode = carry_rate_mode(configured_model, "insurance_rate")
+    lease_mode = carry_rate_mode(configured_model, "lease_rate")
+    convenience_mode = carry_rate_mode(configured_model, "convenience_yield")
     components = [
         {
             "key": "risk_free_rate",
             "label": "Risk-free rate",
             "rate": base_model.get("risk_free_rate"),
+            "manual_rate": carry_manual_rate(configured_model, "risk_free_rate"),
+            "source_rate": None,
+            "source_available": treasury is not None,
+            "mode": risk_free_mode,
             "source": treasury["source"] if treasury else "Config fallback",
             "source_url": treasury["source_url"] if treasury else None,
             "as_of": treasury["as_of"] if treasury else None,
-            "note": "Treasury curve by DTE; config value is fallback only"
-            if treasury
-            else "Using config fallback because Treasury feed was unavailable",
-            "status": "official" if treasury else "fallback",
+            "note": (
+                "Treasury curve by DTE; manual value is fallback/saved override"
+                if risk_free_mode == "source" and treasury
+                else "Manual flat annual risk-free rate"
+            ),
+            "status": "official" if risk_free_mode == "source" and treasury else "manual",
+            "references": component_references(references, "risk-free"),
         },
         {
             "key": "storage_rate",
             "label": "Storage",
             "rate": base_model.get("storage_rate"),
-            "source": "Config assumption",
-            "source_url": None,
+            "manual_rate": carry_manual_rate(configured_model, "storage_rate"),
+            "source_rate": storage_benchmark.get("rate"),
+            "source_available": storage_benchmark.get("rate") is not None,
+            "mode": storage_mode,
+            "source": "CME Group COMEX storage references",
+            "source_url": CME_STORAGE_FEES_URL,
             "as_of": None,
-            "note": "Manual model input; no public live vault-rate source is configured",
-            "status": "manual",
+            "note": (
+                "Model input is configurable. CME references provide the GC warehouse-fee benchmark; "
+                "use broker/depository quotes for account-specific storage."
+            ),
+            "status": "sourced" if storage_mode == "source" else "manual",
+            "benchmark": storage_benchmark,
+            "references": component_references(references, "storage"),
         },
         {
             "key": "insurance_rate",
             "label": "Insurance",
             "rate": base_model.get("insurance_rate"),
-            "source": "Config assumption",
-            "source_url": None,
+            "manual_rate": carry_manual_rate(configured_model, "insurance_rate"),
+            "source_rate": 0.0,
+            "source_available": True,
+            "mode": insurance_mode,
+            "source": "Texas Bullion Depository and LBMA vaulting guidance",
+            "source_url": TEXAS_BULLION_INSURANCE_URL,
             "as_of": None,
-            "note": "Manual model input; no public live insurance-rate source is configured",
-            "status": "manual",
+            "note": (
+                "Insurance is often bundled into professional storage/custody fees; "
+                "source mode uses 0% separate overlay, manual mode uses your conservative overlay."
+            ),
+            "status": "sourced" if insurance_mode == "source" else "manual",
+            "references": component_references(references, "insurance"),
         },
         {
             "key": "lease_rate",
             "label": "Lease rate",
             "rate": base_model.get("lease_rate"),
-            "source": "Config assumption",
-            "source_url": None,
+            "manual_rate": carry_manual_rate(configured_model, "lease_rate"),
+            "source_rate": 0.0,
+            "source_available": True,
+            "mode": lease_mode,
+            "source": "World Gold Council and LBMA OTC guide",
+            "source_url": WGC_GOLD_DEPOSIT_RATES_URL,
             "as_of": None,
-            "note": "Manual model input; gold lease rates are not configured from a live public feed",
-            "status": "manual",
+            "note": (
+                "Gold lease/deposit rates are OTC and not available as a free live public benchmark; "
+                "source mode uses 0% until paid data or desk quotes are configured."
+            ),
+            "status": "researched" if lease_mode == "source" else "manual",
+            "references": component_references(references, "lease"),
         },
         {
             "key": "convenience_yield",
             "label": "Convenience yield",
             "rate": base_model.get("convenience_yield"),
-            "source": "Config assumption",
-            "source_url": None,
+            "manual_rate": carry_manual_rate(configured_model, "convenience_yield"),
+            "source_rate": 0.0,
+            "source_available": True,
+            "mode": convenience_mode,
+            "source": "Cost-of-carry inference from spot/futures basis",
+            "source_url": NBER_THEORY_OF_STORAGE_URL,
             "as_of": None,
-            "note": "Manual model input",
-            "status": "manual",
+            "note": (
+                "Not directly quoted as an independent market feed; infer from futures basis only "
+                "when you want the model to fit observed market prices. Source mode keeps this at 0%."
+            ),
+            "status": "model" if convenience_mode == "source" else "manual",
+            "references": component_references(references, "convenience yield"),
         },
     ]
 
@@ -325,6 +544,8 @@ def build_carry_inputs() -> dict[str, Any]:
         "model": base_model,
         "components": components,
         "treasury": treasury,
+        "references": references,
+        "researched_at": datetime.now(timezone.utc).date().isoformat(),
         "errors": errors,
     }
     with CARRY_INPUTS_CACHE_LOCK:
@@ -721,6 +942,83 @@ def fair_spread_for_dte(dte: float) -> float:
     return round(fair, 4)
 
 
+def carry_model_for_calendar() -> dict[str, Any]:
+    try:
+        model = build_carry_inputs().get("model") or {}
+    except Exception:  # noqa: BLE001
+        model = {}
+    return dict(CONFIG.get("fair_value_cost_of_carry", {})) | dict(model)
+
+
+def carry_risk_free_rate_for_dte(model: dict[str, Any], dte: float | None) -> float:
+    fallback = as_float(model.get("risk_free_rate")) or 0.0
+    numeric_dte = as_float(dte)
+    curve: list[dict[str, float]] = []
+    for point in model.get("risk_free_curve") or []:
+        days = as_float(point.get("days")) if isinstance(point, dict) else None
+        rate = as_float(point.get("rate")) if isinstance(point, dict) else None
+        if days is not None and rate is not None:
+            curve.append({"days": days, "rate": rate})
+    curve.sort(key=lambda point: point["days"])
+
+    if numeric_dte is None or not curve:
+        return fallback
+    if numeric_dte <= curve[0]["days"]:
+        return curve[0]["rate"]
+    if numeric_dte >= curve[-1]["days"]:
+        return curve[-1]["rate"]
+    for index in range(1, len(curve)):
+        left = curve[index - 1]
+        right = curve[index]
+        if numeric_dte <= right["days"]:
+            span = right["days"] - left["days"]
+            if span <= 0:
+                return right["rate"]
+            weight = (numeric_dte - left["days"]) / span
+            return left["rate"] + (right["rate"] - left["rate"]) * weight
+    return fallback
+
+
+def carry_net_rate_for_dte(model: dict[str, Any], dte: float | None) -> float:
+    return (
+        carry_risk_free_rate_for_dte(model, dte)
+        + (as_float(model.get("storage_rate")) or 0.0)
+        + (as_float(model.get("insurance_rate")) or 0.0)
+        - (as_float(model.get("lease_rate")) or 0.0)
+        - (as_float(model.get("convenience_yield")) or 0.0)
+    )
+
+
+def carry_fair_spread_for_dte(model: dict[str, Any], dte: float | None, spot_price: float | None) -> float | None:
+    numeric_dte = as_float(dte)
+    spot = as_float(spot_price)
+    day_count = as_float(model.get("day_count")) or 365.0
+    if numeric_dte is None or spot is None or day_count <= 0:
+        return None
+    years = numeric_dte / day_count
+    net_rate = carry_net_rate_for_dte(model, numeric_dte)
+    if model.get("compounding") == "simple":
+        fair = spot * net_rate * years
+    else:
+        fair = spot * (math.exp(net_rate * years) - 1)
+    if model.get("clamp_non_negative", False):
+        fair = max(0.0, fair)
+    return fair
+
+
+def calendar_carry_fair_spread(
+    model: dict[str, Any],
+    far_dte: float | None,
+    near_dte: float | None,
+    spot_price: float | None,
+) -> float | None:
+    far_fair = carry_fair_spread_for_dte(model, far_dte, spot_price)
+    near_fair = carry_fair_spread_for_dte(model, near_dte, spot_price)
+    if far_fair is None or near_fair is None:
+        return None
+    return far_fair - near_fair
+
+
 def spot_label() -> str:
     return str(CONFIG.get("spot", {}).get("label") or CONFIG.get("spot", {}).get("code") or "Spot")
 
@@ -788,6 +1086,33 @@ def update_trading_cost_config(payload: dict[str, Any]) -> dict[str, Any]:
     save_config(next_config)
     reload_runtime_config()
     return trading_cost_config()
+
+
+def update_carry_input_config(payload: dict[str, Any]) -> dict[str, Any]:
+    next_config = load_config()
+    carry_config = dict(next_config.get("fair_value_cost_of_carry", {}))
+    for field in CARRY_RATE_FIELDS:
+        mode_field = CARRY_RATE_MODE_FIELDS[field]
+        mode = str(payload.get(mode_field) or payload.get(f"{field}_mode") or "").strip().lower()
+        if mode:
+            if mode not in {"source", "manual"}:
+                raise ValueError(f"{mode_field} must be source or manual")
+            carry_config[mode_field] = mode
+
+        if field not in payload:
+            continue
+        value = payload.get(field)
+        if value is None or value == "":
+            continue
+        numeric = as_float(value)
+        if numeric is None:
+            raise ValueError(f"Invalid carry input value for {field}")
+        carry_config[field] = numeric
+
+    next_config["fair_value_cost_of_carry"] = carry_config
+    save_config(next_config)
+    reload_runtime_config()
+    return build_carry_inputs()
 
 
 def json_safe_scalar(value: Any) -> Any:
@@ -1245,6 +1570,7 @@ def build_snapshot(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         except Exception as exc:  # noqa: BLE001
             errors.append(str(exc))
 
+    carry_model = carry_model_for_calendar()
     for contract in CONFIG["contracts"]:
         code = contract["code"]
         manual_price = as_float(manual_prices.get(code))
@@ -1298,9 +1624,12 @@ def build_snapshot(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         if fetched.get("expiration_time"):
             contract_for_dte["expiration_time"] = fetched["expiration_time"]
         dte = contract_days_to_expiration(contract_for_dte, stamp_utc)
-        fair_spread = fair_spread_for_dte(dte)
         price = fetched["price"]
         spot_price = spot["price"]
+        fair_spread = carry_fair_spread_for_dte(carry_model, dte, spot_price)
+        if fair_spread is None:
+            fair_spread = fair_spread_for_dte(dte)
+        fair_spread = round_price(fair_spread)
         spread = price - spot_price if price is not None and spot_price is not None else None
         fair_price = spot_price + fair_spread if spot_price is not None else None
         edge = spread - fair_spread if spread is not None else None
@@ -1332,7 +1661,14 @@ def build_snapshot(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         actual = None
         if far["price"] is not None and near["price"] is not None:
             actual = far["price"] - near["price"]
-        fair = far["fair_spread"] - near["fair_spread"]
+        fair = calendar_carry_fair_spread(
+            carry_model,
+            far.get("dte"),
+            near.get("dte"),
+            spot.get("price"),
+        )
+        if fair is None:
+            fair = far["fair_spread"] - near["fair_spread"]
         edge = actual - fair if actual is not None else None
         pairs.append(
             {
@@ -1371,6 +1707,7 @@ def build_snapshot_from_prices(
 ) -> dict[str, Any]:
     stamp_local = stamp_utc.astimezone()
     contracts: list[dict[str, Any]] = []
+    carry_model = carry_model_for_calendar()
     for contract in CONFIG["contracts"]:
         code = contract["code"]
         fetched = futures_prices.get(code, {})
@@ -1380,8 +1717,11 @@ def build_snapshot_from_prices(
         if fetched.get("expiration_time"):
             contract_for_dte["expiration_time"] = fetched["expiration_time"]
         dte = contract_days_to_expiration(contract_for_dte, stamp_utc)
-        fair_spread = fair_spread_for_dte(dte)
         spread = price - spot_price if price is not None and spot_price is not None else None
+        fair_spread = carry_fair_spread_for_dte(carry_model, dte, spot_price)
+        if fair_spread is None:
+            fair_spread = fair_spread_for_dte(dte)
+        fair_spread = round_price(fair_spread)
         fair_price = spot_price + fair_spread if spot_price is not None else None
         edge = spread - fair_spread if spread is not None else None
         contracts.append(
@@ -1412,7 +1752,14 @@ def build_snapshot_from_prices(
         actual = None
         if far["price"] is not None and near["price"] is not None:
             actual = far["price"] - near["price"]
-        fair = far["fair_spread"] - near["fair_spread"]
+        fair = calendar_carry_fair_spread(
+            carry_model,
+            far.get("dte"),
+            near.get("dte"),
+            spot.get("price"),
+        )
+        if fair is None:
+            fair = far["fair_spread"] - near["fair_spread"]
         edge = actual - fair if actual is not None else None
         pairs.append(
             {
@@ -2198,6 +2545,17 @@ class ArbitrageGoldHandler(BaseHTTPRequestHandler):
                     {
                         "status": "ok",
                         "trading_costs": result,
+                        "config": CONFIG,
+                    }
+                )
+                return
+            if parsed.path == "/api/carry-inputs/update":
+                payload = self.read_json_body()
+                result = update_carry_input_config(payload)
+                self.send_json(
+                    {
+                        "status": "ok",
+                        "carry_inputs": result,
                         "config": CONFIG,
                     }
                 )
